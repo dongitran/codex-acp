@@ -1,5 +1,5 @@
 {
-  "name": "@agentclientprotocol/codex-acp",
+  "name": "codex-agent-acp",
   "publishConfig": {
     "access": "public"
   },
@@ -45,13 +45,13 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p examples/tsconfig.json",
     "codex-test": "tsx .agents/skills/run-codex/scripts/run-codex-test.ts"
   },
-  "homepage": "https://github.com/agentclientprotocol/codex-acp#readme",
+  "homepage": "https://github.com/dongitran/codex-acp#readme",
   "bugs": {
-    "url": "https://github.com/agentclientprotocol/codex-acp/issues"
+    "url": "https://github.com/dongitran/codex-acp/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/agentclientprotocol/codex-acp.git"
+    "url": "git+https://github.com/dongitran/codex-acp.git"
   },
   "keywords": [],
   "author": "Agent Client Protocol",

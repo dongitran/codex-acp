@@ -348,3 +348,19 @@ the Codex config are not listed.
 - Open question for AIR: AIR's fork points match Codex item ids, but on v2 a user message's
   rendered id is the client-minted `clientId` (when the client supplied one), not the Codex item id.
   A fork at a user message would not resolve. This is flagged for AIR, not fixed here.
+
+### Fork CI and publishing
+
+[`fork-ci-publish.yml`](.github/workflows/fork-ci-publish.yml) runs CI on pushes and
+pull requests to `master`. After CI passes on a push, it publishes
+`codex-agent-acp` under npm's `preview` dist-tag, using a version derived from the
+workflow run ID and attempt.
+
+The publish job authenticates through npm [Trusted Publishing](https://docs.npmjs.com/trusted-publishers/).
+To register the workflow, use the package maintainer's npm account:
+
+```bash
+npm trust github codex-agent-acp --repo dongitran/codex-acp --file fork-ci-publish.yml --allow-publish
+```
+
+Install the preview with `npx -y codex-agent-acp@preview`.
