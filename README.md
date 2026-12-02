@@ -1,6 +1,6 @@
 # ACP adapter for Codex CLI
 
-[![npm version](https://img.shields.io/npm/v/%40agentclientprotocol%2Fcodex-acp)](https://www.npmjs.com/package/@agentclientprotocol/codex-acp)
+[![npm version](https://img.shields.io/npm/v/codex-agent-acp)](https://www.npmjs.com/package/codex-agent-acp)
 
 Use [OpenAI Codex](https://github.com/openai/codex) from [Agent Client Protocol](https://agentclientprotocol.com/) clients.
 
@@ -31,34 +31,27 @@ Use [OpenAI Codex](https://github.com/openai/codex) from [Agent Client Protocol]
 
 ## Installation
 
-Run the published package directly:
+Run the fork's published package directly:
 
 ```bash
-npx -y @agentclientprotocol/codex-acp
+npx -y codex-agent-acp
 ```
 
 Or install it globally:
 
 ```bash
-npm install -g @agentclientprotocol/codex-acp
+npm install -g codex-agent-acp
 codex-acp --version
 ```
 
 The npm package includes a compatible `@openai/codex` dependency. Set `CODEX_PATH` only when you want the adapter to run a different Codex binary:
 
 ```bash
-CODEX_PATH=/path/to/codex npx -y @agentclientprotocol/codex-acp
+CODEX_PATH=/path/to/codex npx -y codex-agent-acp
 ```
 
-To try changes that have landed on `main` but are not released yet, install from the
-`preview` channel. Pushes to `main` trigger preview publishing without waiting
-for CI or release-please; release commits are excluded, and newer pushes can
-replace queued previews. See
-[docs/RELEASES.md](docs/RELEASES.md#preview-releases).
-
-```bash
-npx -y @agentclientprotocol/codex-acp@preview
-```
+To try the latest build that passed CI on `master`, run `npx -y codex-agent-acp@preview`.
+See [readme-dev.md](readme-dev.md#fork-ci-and-publishing) for the workflow setup.
 
 ## Authentication
 
