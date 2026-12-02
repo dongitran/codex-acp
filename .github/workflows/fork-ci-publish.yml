@@ -83,10 +83,12 @@ jobs:
           )"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           printf 'Using npm dist-tag %s\n' "$tag"
-      - name: Set the preview version
+      - name: Publish preview
         if: steps.release.outputs.tag == 'preview'
-        run: npm version prepatch --preid "preview.${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}" --no-git-tag-version
-      - name: Publish
-        env:
-          NPM_DIST_TAG: ${{ steps.release.outputs.tag }}
-        run: npm publish --access public --tag "$NPM_DIST_TAG"
+        run: |
+          npm version prepatch --preid "preview.${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}" --no-git-tag-version
+          npm publish --access public --tag preview
+      - name: Publish stable
+        if: steps.release.outputs.tag == 'latest'
+        # npm checks for a newer stable version when it applies the default tag.
+        run: npm publish --access public
