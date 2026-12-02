@@ -681,7 +681,7 @@ export class CodexAppServerClient {
         this.staleTurnIds.set(threadId, threadStaleTurns);
     }
 
-    async threadStart(params: ThreadStartParams): Promise<ExperimentalThreadStartResponse> {
+    async threadStart(params: ExperimentalThreadStartParams): Promise<ExperimentalThreadStartResponse> {
         return await this.sendRequest({ method: "thread/start", params: params });
     }
 
@@ -1461,6 +1461,13 @@ type ExperimentalThreadPermissions = {
 };
 
 export type ExperimentalThreadStartResponse = ThreadStartResponse & ExperimentalThreadPermissions;
+/**
+ * `experimentalRawEvents` (`generate-ts --experimental`) makes the app-server send `rawResponseItem/completed` and
+ * `rawResponse/completed` for the thread: the items of its history and the usage of each model call, which traces read.
+ */
+export type ExperimentalThreadStartParams = ThreadStartParams & {
+    experimentalRawEvents?: boolean;
+};
 export type ExperimentalThreadResumeResponse = ThreadResumeResponse & ExperimentalThreadPermissions;
 export type ExperimentalThreadForkResponse = ThreadForkResponse & ExperimentalThreadPermissions;
 

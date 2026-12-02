@@ -1,0 +1,401 @@
+import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
+import {SpanStatusCode} from "@opentelemetry/api";
+import {InMemorySpanExporter, SimpleSpanProcessor, type ReadableSpan} from "@opentelemetry/sdk-trace-node";
+import {CodexAcpClient} from "../CodexAcpClient";
+import {CodexAppServerClient} from "../CodexAppServerClient";
+import {initTelemetry, type CodexTelemetry} from "../telemetry/CodexTelemetry";
+import {parseNostrContext, parseSteeredMessage} from "../telemetry/NostrContext";
+import {redactSecrets, resetProcessSecrets, toolOutputPolicy} from "../telemetry/TraceRedaction";
+import {createTestModel} from "./acp-test-utils";
+import {createMockConnections, type MockConnections} from "./CodexACPAgent/test-utils";
+
+const THREAD = "019a0000-0000-7000-8000-000000000001";
+const TURN = "019a0000-0000-7000-8000-0000000000a1";
+const OWNER = "0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9";
+const CHANNEL = "0b5c1d2e-3f40-4a5b-8c6d-7e8f90a1b2c3";
+const ROOT_ID = "0000000000000000000000000000000000000000000000000000000000000a01";
+const EVENT_ID = "0000000000000000000000000000000000000000000000000000000000000a02";
+const STEERED_ID = "0000000000000000000000000000000000000000000000000000000000000a03";
+const GITLAB_TOKEN = "glpat-AbCdEfGhIjKlMnOpQrStUv";
+const GATE_TOKEN = "gate-token-0123456789abcdef";
+
+/** A turn's prompt as buzz-acp hands it over: its context block, then the event that mentions the agent. */
+const CONTEXT_BLOCK = `[Context]\nChannel: eval-canary (#${CHANNEL})\nReply in this thread.`;
+const EVENT_BLOCK = `[Buzz event: @mention]
+Event ID: ${EVENT_ID}
+Channel: eval-canary (#${CHANNEL})
+Kind: 9
+From: The Owner (npub: npub1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq, hex: ${OWNER})
+Time: 2026-12-03T04:20:00+00:00
+Content: @Codex Canary list the repository and look up mass upload
+Parsed: root=${ROOT_ID}, parent=${ROOT_ID}`;
+const PROMPT = `${CONTEXT_BLOCK}\n\n${EVENT_BLOCK}`;
+const STEERED = `[Buzz event: @mention]
+Event ID: ${STEERED_ID}
+Channel: ${CHANNEL}
+Kind: 9
+From: npub1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq (npub: npub1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq, hex: ${OWNER})
+Content: @Codex Canary also say hello
+Parsed: root=${ROOT_ID}, parent=${EVENT_ID}`;
+
+const USAGE = (input: number, cached: number, output: number, reasoning: number) => ({
+    totalTokens: input + output, inputTokens: input, cachedInputTokens: cached, cacheWriteInputTokens: 0,
+    outputTokens: output, reasoningOutputTokens: reasoning,
+});
+
+function message(role: string, text: string, kind: string, extra: Record<string, unknown> = {}) {
+    return {
+        type: "message", role, content: [{type: role === "assistant" ? "output_text" : "input_text", text}],
+        internal_chat_message_metadata_passthrough: JSON.stringify({turn_id: TURN, content_item_kinds: [kind]}),
+        ...extra,
+    };
+}
+
+interface Harness {
+    client: CodexAppServerClient;
+    mocks: MockConnections;
+    exporter: InMemorySpanExporter;
+    telemetry: CodexTelemetry;
+    notify(method: string, params: Record<string, unknown>): void;
+    raw(item: Record<string, unknown>): void;
+    item(phase: "started" | "completed", item: Record<string, unknown>): void;
+    startThread(): Promise<void>;
+    startTurn(prompt?: string): Promise<void>;
+    completeTurn(status?: string, error?: unknown): void;
+    /** The app-server's connection closes, as when its process exits. */
+    loseConnection(): void;
+}
+
+function harness(env: Record<string, string> = {}): Harness {
+    const mocks = createMockConnections();
+    const closeHandlers: Array<() => void> = [];
+    mocks.mockCodexConnection.onClose = (handler: () => void) => {
+        closeHandlers.push(handler);
+        return {dispose: () => {}};
+    };
+    const client = new CodexAppServerClient(mocks.mockCodexConnection);
+    const exporter = new InMemorySpanExporter();
+    const telemetry = initTelemetry({
+        env: {
+            OTEL_SERVICE_NAME: "codex-canary",
+            PHOENIX_PROJECT_NAME: "agent-infra",
+            OTEL_CAPTURE_LLM_MESSAGES: "true",
+            OTEL_CAPTURE_TOOL_OUTPUT: "exec,exec_command,knowledge_*",
+            ...env,
+        },
+        spanProcessors: [new SimpleSpanProcessor(exporter)],
+    })!;
+    telemetry.observe(client);
+    const notify = (method: string, params: Record<string, unknown>) => {
+        mocks.getUnhandledNotificationHandler()!({method, params});
+    };
+    return {
+        client, mocks, exporter, telemetry, notify,
+        raw: item => notify("rawResponseItem/completed", {threadId: THREAD, turnId: TURN, item}),
+        item: (phase, item) => notify(`item/${phase}`, {threadId: THREAD, turnId: TURN, item}),
+        async startThread() {
+            mocks.mockCodexConnection.sendRequest.mockResolvedValueOnce({
+                thread: {id: THREAD}, model: "gpt-6.2-sol", reasoningEffort: "high",
+            });
+            await client.threadStart({cwd: "/work", experimentalRawEvents: true});
+        },
+        async startTurn(prompt = PROMPT) {
+            mocks.mockCodexConnection.sendRequest.mockResolvedValueOnce({turn: {id: TURN}});
+            await client.turnStart({
+                threadId: THREAD,
+                input: [CONTEXT_BLOCK, prompt === PROMPT ? EVENT_BLOCK : prompt]
+                    .map(text => ({type: "text" as const, text, text_elements: []})),
+                model: "gpt-6.2-sol",
+                effort: "high",
+                summary: "auto",
+            });
+            notify("turn/started", {threadId: THREAD, turn: {id: TURN, status: "inProgress", error: null}});
+        },
+        completeTurn(status = "completed", error = null) {
+            notify("turn/completed", {threadId: THREAD, turn: {id: TURN, status, error}});
+        },
+        loseConnection() {
+            for (const handler of closeHandlers) handler();
+        },
+    };
+}
+
+/** The opening of a turn with raw events: the tools, the instructions, the environment and the prompt. */
+function openingItems(h: Harness, prompt = PROMPT) {
+    h.raw({
+        type: "additional_tools", role: "developer", tools: [{
+            type: "namespace", name: "functions", tools: [
+                {type: "custom", name: "exec", description: "Run JavaScript that calls the nested tools."},
+                {type: "function", name: "wait", description: "Wait for a running cell.", parameters: {type: "object"}},
+            ],
+        }],
+    });
+    h.raw(message("developer", "You are Codex, a coding agent.", "model.base_instructions"));
+    h.raw(message("developer", "You are Codex Canary, the Codex eval canary.", "generic.developer_instructions"));
+    h.raw(message("user", "<environment_context><cwd>/work</cwd></environment_context>", "environments.environment_context"));
+    h.raw(message("user", prompt, "user.text"));
+    h.item("started", {type: "userMessage", id: "user-1", clientId: null, content: [{type: "text", text: prompt}]});
+    h.item("completed", {type: "userMessage", id: "user-1", clientId: null, content: [{type: "text", text: prompt}]});
+}
+
+/** A turn as Codex 0.172 runs it in code mode: two `exec` calls (a command, then an MCP tool), then the answer. */
+function codeModeTurn(h: Harness) {
+    openingItems(h);
+    h.raw({type: "reasoning", summary: [{type: "summary_text", text: "List the files, then search the library."}],
+        encrypted_content: "gAAAA-encrypted"});
+    h.raw(message("assistant", "I'll look at the repository first.", "unknown", {phase: "commentary"}));
+    h.item("completed", {type: "agentMessage", id: "msg-1", text: "I'll look at the repository first.", phase: "commentary"});
+    h.raw({type: "custom_tool_call", call_id: "call-1", name: "exec", input: "text(await tools.exec_command({cmd: 'ls'}));"});
+    h.notify("rawResponse/completed", {threadId: THREAD, turnId: TURN, responseId: "resp-1", usage: USAGE(16000, 13000, 120, 40)});
+    h.item("started", {type: "commandExecution", id: "exec-a", command: "ls", cwd: "/work", status: "inProgress"});
+    h.item("completed", {type: "commandExecution", id: "exec-a", command: "ls", cwd: "/work", status: "completed",
+        aggregatedOutput: `README.md\nGITLAB_TOKEN=${GITLAB_TOKEN}\n`, exitCode: 0, durationMs: 12});
+    h.raw({type: "custom_tool_call_output", call_id: "call-1",
+        output: [{type: "input_text", text: `Script completed\nOutput:\nREADME.md\nGITLAB_TOKEN=${GITLAB_TOKEN}\n`}]});
+    h.notify("thread/tokenUsage/updated", {threadId: THREAD, turnId: TURN,
+        tokenUsage: {last: USAGE(16000, 13000, 120, 40), total: USAGE(16000, 13000, 120, 40)}});
+    h.raw({type: "custom_tool_call", call_id: "call-2", name: "exec",
+        input: "text(await tools.mcp__knowledge__knowledge_search({query: 'mass upload'}));"});
+    h.item("started", {type: "mcpToolCall", id: "exec-b", server: "knowledge", tool: "knowledge_search",
+        arguments: {query: "mass upload"}, status: "inProgress"});
+    h.item("completed", {type: "mcpToolCall", id: "exec-b", server: "knowledge", tool: "knowledge_search",
+        arguments: {query: "mass upload"}, status: "completed", error: null, durationMs: 40,
+        result: {content: [{type: "text", text: "Mass upload of business partners: one sheet per object."}]}});
+    h.notify("rawResponse/completed", {threadId: THREAD, turnId: TURN, responseId: "resp-2", usage: USAGE(16300, 16000, 30, 0)});
+    h.raw({type: "custom_tool_call_output", call_id: "call-2",
+        output: [{type: "input_text", text: "Script completed\nOutput:\nMass upload of business partners: one sheet per object."}]});
+    h.raw(message("assistant", "The repository has a README; mass upload takes one sheet per object.", "unknown",
+        {phase: "final_answer"}));
+    h.item("completed", {type: "agentMessage", id: "msg-2",
+        text: "The repository has a README; mass upload takes one sheet per object.", phase: "final_answer"});
+    h.notify("rawResponse/completed", {threadId: THREAD, turnId: TURN, responseId: "resp-3", usage: USAGE(16400, 16200, 25, 0)});
+    h.completeTurn();
+}
+
+/** The finished spans as a tree, children in the order they ended; the adapter's version as a placeholder. */
+function dump(spans: ReadableSpan[]) {
+    const ids = new Set(spans.map(span => span.spanContext().spanId));
+    const childrenOf = (id: string | undefined) => spans.filter(span => {
+        const parent = span.parentSpanContext?.spanId;
+        return id === undefined ? parent === undefined || !ids.has(parent) : parent === id;
+    });
+    const render = (span: ReadableSpan): unknown => ({
+        name: span.name,
+        status: SpanStatusCode[span.status.code],
+        attributes: Object.fromEntries(Object.entries(span.attributes).sort(([a], [b]) => a.localeCompare(b))
+            .map(([key, value]) => [key, key === "metadata" ? JSON.parse(String(value)) : value])
+            .map(([key, value]) => key === "metadata" ? [key, {...value as object, adapter_version: "<version>"}] : [key, value])),
+        ...(span.events.length > 0 && {events: span.events.map(event => event.name)}),
+        ...(childrenOf(span.spanContext().spanId).length > 0 && {children: childrenOf(span.spanContext().spanId).map(render)}),
+    });
+    return JSON.stringify(childrenOf(undefined).map(render), null, 2);
+}
+
+function attributeValues(spans: ReadableSpan[]): string {
+    return spans.map(span => JSON.stringify(span.attributes)).join("\n");
+}
+
+describe("Codex turn traces", () => {
+    beforeEach(() => {
+        vi.stubEnv("GITLAB_TOKEN", GITLAB_TOKEN);
+        vi.stubEnv("MEETING_GATE_TOKEN", GATE_TOKEN);
+        resetProcessSecrets();
+    });
+
+    afterEach(() => {
+        vi.unstubAllEnvs();
+        resetProcessSecrets();
+    });
+
+    it("traces a Buzz turn: its session, each model call with its messages and tokens, and the tools exec ran", async () => {
+        const h = harness();
+        await h.startThread();
+        await h.startTurn();
+        codeModeTurn(h);
+
+        const spans = h.exporter.getFinishedSpans();
+        await expect(dump(spans)).toMatchFileSnapshot("data/telemetry-code-mode-turn.json");
+        const turn = spans.find(span => span.name === "agent_turn")!;
+        expect(turn.attributes["session.id"]).toBe(ROOT_ID);
+        expect(spans.filter(span => span.name === "llm:gpt-6.2-sol")).toHaveLength(3);
+        expect(attributeValues(spans)).not.toContain(GITLAB_TOKEN);
+    });
+
+    it("records the output of the tools OTEL_CAPTURE_TOOL_OUTPUT names, and of none without it", async () => {
+        const h = harness({OTEL_CAPTURE_TOOL_OUTPUT: "knowledge_search"});
+        await h.startThread();
+        await h.startTurn();
+        codeModeTurn(h);
+
+        const spans = h.exporter.getFinishedSpans();
+        const output = (name: string) => spans.filter(span => span.name === name).map(span => span.attributes["output.value"]);
+        expect(output("tool:exec")).toEqual([undefined, undefined]);
+        expect(output("tool:exec_command")).toEqual([undefined]);
+        expect(output("tool:mcp__knowledge__knowledge_search"))
+            .toEqual(["Mass upload of business partners: one sheet per object."]);
+        const second = spans.filter(span => span.name === "llm:gpt-6.2-sol")[1]!;
+        expect(second.attributes["llm.input_messages.0.message.content"]).toMatch(/^\[output not recorded: \d+ bytes\]$/);
+
+        const quiet = harness({OTEL_CAPTURE_TOOL_OUTPUT: "", OTEL_CAPTURE_LLM_MESSAGES: "false"});
+        await quiet.startThread();
+        await quiet.startTurn();
+        codeModeTurn(quiet);
+        const values = attributeValues(quiet.exporter.getFinishedSpans().filter(span => span.name !== "agent_turn"));
+        expect(values).not.toContain("README.md");
+        expect(values).not.toContain("one sheet per object");
+        expect(values).not.toContain("You are Codex");
+        expect(values).not.toContain("Run JavaScript that calls the nested tools.");
+    });
+
+    it("takes the model calls from the turn's items when the thread has no raw events", async () => {
+        const h = harness();
+        await h.startTurn();
+        h.item("started", {type: "userMessage", id: "user-1", clientId: null, content: [{type: "text", text: PROMPT}]});
+        h.item("started", {type: "commandExecution", id: "exec-a", command: "ls", cwd: "/work", status: "inProgress"});
+        h.item("completed", {type: "commandExecution", id: "exec-a", command: "ls", cwd: "/work", status: "completed",
+            aggregatedOutput: "README.md\n", exitCode: 0, durationMs: 12});
+        h.notify("thread/tokenUsage/updated", {threadId: THREAD, turnId: TURN,
+            tokenUsage: {last: USAGE(16000, 13000, 120, 40), total: USAGE(16000, 13000, 120, 40)}});
+        h.item("completed", {type: "agentMessage", id: "msg-2", text: "The repository has a README.", phase: "final_answer"});
+        h.notify("thread/tokenUsage/updated", {threadId: THREAD, turnId: TURN,
+            tokenUsage: {last: USAGE(16200, 16000, 10, 0), total: USAGE(32200, 29000, 130, 40)}});
+        h.completeTurn();
+
+        await expect(dump(h.exporter.getFinishedSpans())).toMatchFileSnapshot("data/telemetry-items-turn.json");
+    });
+
+    it("keeps a steered message in a span until Codex takes it into the turn", async () => {
+        const h = harness();
+        await h.startThread();
+        await h.startTurn();
+        openingItems(h);
+        h.mocks.mockCodexConnection.sendRequest.mockResolvedValue({turnId: TURN});
+        for (const id of ["steer-1", "steer-2"]) {
+            await h.client.turnSteer({threadId: THREAD, expectedTurnId: TURN, clientUserMessageId: id,
+                input: [{type: "text", text: STEERED, text_elements: []}]});
+        }
+        h.item("started", {type: "userMessage", id: "user-2", clientId: "steer-1", content: [{type: "text", text: STEERED}]});
+        h.completeTurn();
+
+        const steers = h.exporter.getFinishedSpans().filter(span => span.name === "steer");
+        expect(steers.map(span => [span.attributes["steer.client_id"], span.attributes["steer.delivered"],
+            span.attributes["nostr.event_id"], span.attributes["nostr.reply_to_id"]])).toEqual([
+            ["steer-1", true, STEERED_ID, EVENT_ID],
+            ["steer-2", false, STEERED_ID, EVENT_ID],
+        ]);
+    });
+
+    it.each([
+        ["completed", null, "OK", undefined],
+        ["interrupted", null, "UNSET", undefined],
+        ["failed", {message: `upstream refused the token ${GITLAB_TOKEN}`}, "ERROR", "upstream refused the token [REDACTED]"],
+    ])("ends a %s turn with status %s", async (status, error, code, message) => {
+        const h = harness();
+        await h.startThread();
+        await h.startTurn();
+        openingItems(h);
+        h.completeTurn(status, error);
+
+        const turn = h.exporter.getFinishedSpans().find(span => span.name === "agent_turn")!;
+        expect(SpanStatusCode[turn.status.code]).toBe(code);
+        expect(turn.attributes["codex.turn.status"]).toBe(status);
+        expect(turn.attributes["error.message"]).toBe(message);
+    });
+
+    it("ends the open turns and tool calls when the connection to the app-server is lost", async () => {
+        const h = harness();
+        await h.startThread();
+        await h.startTurn();
+        openingItems(h);
+        h.raw({type: "custom_tool_call", call_id: "call-1", name: "exec", input: "await tools.exec_command({cmd: 'sleep 60'})"});
+        h.loseConnection();
+
+        const spans = h.exporter.getFinishedSpans();
+        expect(spans.map(span => [span.name, SpanStatusCode[span.status.code]])).toEqual([
+            ["llm:gpt-6.2-sol", "ERROR"],
+            ["tool:exec", "ERROR"],
+            ["agent_turn", "ERROR"],
+        ]);
+        expect(spans.at(-1)!.attributes["error.message"]).toBe("the connection to the Codex app-server was lost");
+    });
+
+    it("is off without an OTLP endpoint", () => {
+        expect(initTelemetry({env: {}})).toBeNull();
+    });
+
+    it.each([true, false])("asks a new thread for raw events only when it traces (tracing: %s)", async tracing => {
+        const mocks = createMockConnections();
+        const appServer = new CodexAppServerClient(mocks.mockCodexConnection);
+        const telemetry = tracing
+            ? initTelemetry({env: {}, spanProcessors: [new SimpleSpanProcessor(new InMemorySpanExporter())]})!
+            : undefined;
+        const client = new CodexAcpClient(appServer, {}, undefined, undefined, telemetry);
+        vi.spyOn(appServer, "hasExperimentalFeature").mockResolvedValue(true);
+        await client.initialize({});
+        vi.spyOn(appServer, "listSkills").mockResolvedValue({data: []});
+        vi.spyOn(appServer, "configRead").mockResolvedValue({config: {}, origins: {}, layers: []} as any);
+        const threadStart = vi.spyOn(appServer, "threadStart").mockResolvedValue({
+            thread: {id: THREAD} as any, model: "gpt-6.2-sol", reasoningEffort: "high", serviceTier: null,
+        } as any);
+        vi.spyOn(appServer, "listModels").mockResolvedValue({data: [createTestModel({id: "gpt-6.2-sol"})], nextCursor: null});
+
+        await client.newSession({cwd: "/work", mcpServers: []});
+        expect(threadStart.mock.calls[0]![0].experimentalRawEvents).toBe(tracing ? true : undefined);
+    });
+});
+
+describe("Buzz ids of a prompt", () => {
+    it("names the turn's thread, event, channel and sender from the last event block", () => {
+        expect(parseNostrContext(PROMPT)).toEqual({
+            threadRootId: ROOT_ID, eventId: EVENT_ID, channelId: CHANNEL, channelName: "eval-canary",
+            replyToId: ROOT_ID, senderName: "The Owner", senderPubkey: OWNER,
+        });
+    });
+
+    it("reads a steered message's header only, and keeps no bare npub as a name", () => {
+        const quoting = STEERED.replace("Content: @Codex Canary also say hello",
+            `Content: see Event ID: ${"f".repeat(64)}\nParsed: root=${"e".repeat(64)}`);
+        expect(parseSteeredMessage(quoting).eventId).toBe(STEERED_ID);
+        expect(parseSteeredMessage(STEERED)).toEqual({
+            eventId: STEERED_ID, channelId: CHANNEL, senderPubkey: OWNER, replyToId: EVENT_ID, threadRootId: ROOT_ID,
+        });
+    });
+});
+
+describe("what a trace may hold", () => {
+    afterEach(() => {
+        vi.unstubAllEnvs();
+        resetProcessSecrets();
+    });
+
+    it("masks the environment's secrets, their base64, and secrets known by shape or place", () => {
+        vi.stubEnv("SOME_SERVICE_TOKEN", "a-long-service-secret-value");
+        resetProcessSecrets();
+        const text = [
+            "token a-long-service-secret-value",
+            Buffer.from("a-long-service-secret-value").toString("base64"),
+            "curl -H 'PRIVATE-TOKEN: abc123def' https://user:hunter2@example.test/",
+            '{"tokens": {"access_token": "eyJ0b2tlbg", "refresh_token": "rt-opaque-value"}}',
+            "sk-proj-0123456789abcdefghijklmnop nsec1" + "q".repeat(58),
+        ].join("\n");
+        expect(redactSecrets(text)).toBe([
+            "token [REDACTED]",
+            "[REDACTED]",
+            "curl -H 'PRIVATE-TOKEN: [REDACTED]' https://user:[REDACTED]@example.test/",
+            '{"tokens": {"access_token": "[REDACTED]", "refresh_token": "[REDACTED]"}}',
+            "[REDACTED] [REDACTED]",
+        ].join("\n"));
+    });
+
+    it.each([
+        ["true", "anything", true],
+        ["", "exec", false],
+        ["false", "exec", false],
+        ["exec,knowledge_*", "exec", true],
+        ["exec,knowledge_*", "mcp__knowledge__knowledge_search", true],
+        ["exec,knowledge_*", "exec_command", false],
+        ["meeting_screen_pages", "mcp__meeting-gate__meeting_screen_show", false],
+    ])("OTEL_CAPTURE_TOOL_OUTPUT=%j records %s: %s", (setting, tool, recorded) => {
+        expect(toolOutputPolicy(setting)(tool)).toBe(recorded);
+    });
+});

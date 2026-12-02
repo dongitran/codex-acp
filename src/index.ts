@@ -15,6 +15,7 @@ import {prepareCodexHookConfig} from "./CodexHookConfig";
 import {createAcpAgentRouter} from "./AcpAgentRouter";
 import type {AcpClientConnection, AcpV2Connection} from "./ACPSessionConnection";
 import type {McpOverAcpToHttp} from "./McpServerConfig";
+import {initTelemetry} from "./telemetry/CodexTelemetry";
 
 if (process.argv.includes("--version")) {
     console.log(`${packageJson.name} ${packageJson.version}`);
@@ -77,17 +78,19 @@ function startAcpServer() {
     };
     const supervisor = new CodexAppServerSupervisor(codexProcessState);
     codexProcessState.supervisor = supervisor;
+    const telemetry = initTelemetry() ?? undefined;
 
     process.stdin.on("close", () => {
         // Ends the stdin of the app-server, sends SIGTERM if it is still running 2 s later, and never restarts it.
         supervisor.shutdown();
+        void telemetry?.shutdown();
     });
 
     const acpJsonStream = createJsonStream(process.stdin, process.stdout);
 
     function createAgent(connection: AcpClientConnection | AcpV2Connection, toHttp: McpOverAcpToHttp): CodexAcpServer {
         const appServerClient = new CodexAppServerClient(codexProcessState.connection.connection);
-        const codexClient = new CodexAcpClient(appServerClient, hookConfig.sessionConfig, modelProvider, toHttp);
+        const codexClient = new CodexAcpClient(appServerClient, hookConfig.sessionConfig, modelProvider, toHttp, telemetry);
         return new CodexAcpServer(
             connection,
             codexClient,
