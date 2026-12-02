@@ -50,7 +50,7 @@ The npm package includes a compatible `@openai/codex` dependency. Set `CODEX_PAT
 CODEX_PATH=/path/to/codex npx -y codex-agent-acp
 ```
 
-To try the latest build that passed CI on `master`, run `npx -y codex-agent-acp@preview`.
+For prerelease builds from `master`, run `npx -y codex-agent-acp@preview`.
 See [readme-dev.md](readme-dev.md#fork-ci-and-publishing) for the workflow setup.
 
 ## Authentication

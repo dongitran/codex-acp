@@ -352,9 +352,10 @@ the Codex config are not listed.
 ### Fork CI and publishing
 
 [`fork-ci-publish.yml`](.github/workflows/fork-ci-publish.yml) runs CI on pushes and
-pull requests to `master`. After CI passes on a push, it publishes
-`codex-agent-acp` under npm's `preview` dist-tag, using a version derived from the
-workflow run ID and attempt.
+pull requests to `master`. After CI passes on a push, a manifest version above
+every published stable version ships as-is under `latest`. Other pushes publish
+under `preview`, using a prerelease version derived from the workflow run ID and
+attempt.
 
 The publish job authenticates through npm [Trusted Publishing](https://docs.npmjs.com/trusted-publishers/).
 To register the workflow, use the package maintainer's npm account:
