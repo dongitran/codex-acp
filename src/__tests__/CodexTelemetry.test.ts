@@ -311,6 +311,85 @@ describe("Codex turn traces", () => {
         expect(shown[3]).toBe("Script error:\nError: look failed");
     });
 
+    it.each(["thread/start response", "thread/started notification"])(
+        "keeps a helper thread's turn (title generation) out of the agent's sessions: marked by the %s", async marked => {
+            const HELPER = "019a0000-0000-7000-8000-000000000002";
+            const HELPER_TURN = "019a0000-0000-7000-8000-0000000000b1";
+            const h = harness();
+            await h.startThread();
+            await h.startTurn();
+            openingItems(h);
+            if (marked === "thread/start response") {
+                h.mocks.mockCodexConnection.sendRequest.mockResolvedValueOnce({
+                    thread: {id: HELPER, ephemeral: true}, model: "gpt-5.6-luna", reasoningEffort: "high",
+                });
+                await h.client.threadStart({cwd: "/work", ephemeral: true});
+            } else {
+                h.notify("thread/started", {thread: {id: HELPER, ephemeral: true}});
+            }
+            // the title prompt quotes the user's first message, its Buzz ids included
+            const titlePrompt = `Your task is to generate a very short title.\n\nUser's first message:\n${PROMPT}`;
+            h.mocks.mockCodexConnection.sendRequest.mockResolvedValueOnce({turn: {id: HELPER_TURN}});
+            await h.client.turnStart({threadId: HELPER, model: "gpt-5.6-luna",
+                input: [{type: "text", text: titlePrompt, text_elements: []}]});
+            h.notify("turn/started", {threadId: HELPER, turn: {id: HELPER_TURN, status: "inProgress", error: null}});
+            h.notify("rawResponseItem/completed", {threadId: HELPER, turnId: HELPER_TURN,
+                item: message("user", titlePrompt, "user.text")});
+            h.notify("rawResponseItem/completed", {threadId: HELPER, turnId: HELPER_TURN,
+                item: message("assistant", '{"title":"Canary probe"}', "unknown", {phase: "final_answer"})});
+            h.notify("rawResponse/completed", {threadId: HELPER, turnId: HELPER_TURN, responseId: "resp-title",
+                usage: USAGE(11800, 0, 78, 57)});
+            h.notify("item/completed", {threadId: HELPER, turnId: HELPER_TURN,
+                item: {type: "agentMessage", id: "title-1", text: '{"title":"Canary probe"}', phase: "final_answer"}});
+            h.notify("turn/completed", {threadId: HELPER, turn: {id: HELPER_TURN, status: "completed", error: null}});
+            h.completeTurn();
+
+            const spans = h.exporter.getFinishedSpans();
+            expect(spans.filter(span => span.name === "agent_turn")).toHaveLength(1);
+            const helper = spans.find(span => span.name === "helper_turn")!;
+            expect(helper.attributes["openinference.span.kind"]).toBe("CHAIN");
+            expect(helper.attributes["tag.tags"]).toEqual(["codex-helper"]);
+            expect(helper.attributes["output.value"]).toBe('{"title":"Canary probe"}');
+            expect(helper.attributes["codex.turn.token_count.total"]).toBe(11878);
+            // no span of the helper holds a session, a user or the Buzz ids its prompt quotes
+            const own = spans.filter(span => span.spanContext().traceId === helper.spanContext().traceId);
+            expect(own.map(span => span.name)).toEqual(["llm:gpt-5.6-luna", "helper_turn"]);
+            for (const span of own) {
+                expect(Object.keys(span.attributes).filter(key =>
+                    key === "session.id" || key === "user.id" || key.startsWith("nostr."))).toEqual([]);
+                expect(String(span.attributes["metadata"] ?? "")).not.toContain(ROOT_ID);
+            }
+            // the agent's own turn is the session's
+            const sessions = new Set(spans.filter(span => !own.includes(span)).map(span => span.attributes["session.id"]));
+            expect([...sessions]).toEqual([ROOT_ID]);
+        });
+
+    it("shows a turn's prompt from its first event block, and its answer as the final answer", async () => {
+        const h = harness();
+        await h.startThread();
+        await h.startTurn();
+        openingItems(h);
+        h.item("completed", {type: "agentMessage", id: "m1", text: "Looking.", phase: "commentary"});
+        h.item("completed", {type: "agentMessage", id: "m2", text: "Done: 3 files.", phase: "final_answer"});
+        h.completeTurn();
+        const turn = h.exporter.getFinishedSpans().find(span => span.name === "agent_turn")!;
+        expect(String(turn.attributes["input.value"]).startsWith("[Buzz event: @mention]\nEvent ID:")).toBe(true);
+        expect(String(turn.attributes["input.value"])).not.toContain("[Context]");
+        expect(turn.attributes["output.value"]).toBe("Done: 3 files.");
+
+        // no label (an older Codex): everything the agent said; no event block (not Buzz): the prompt whole
+        const plain = harness();
+        await plain.startThread();
+        await plain.startTurn("just a question");
+        plain.item("completed", {type: "agentMessage", id: "m1", text: "First.", phase: ""});
+        plain.item("completed", {type: "agentMessage", id: "m2", text: "Second."});
+        plain.completeTurn();
+        const other = plain.exporter.getFinishedSpans().find(span => span.name === "agent_turn")!;
+        expect(other.attributes["output.value"]).toBe("First.\n\nSecond.");
+        expect(String(other.attributes["input.value"])).toContain("just a question");
+        expect(String(other.attributes["input.value"])).toContain("[Context]");
+    });
+
     it("takes the model calls from the turn's items when the thread has no raw events", async () => {
         const h = harness();
         await h.startTurn();

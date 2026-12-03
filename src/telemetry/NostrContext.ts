@@ -99,3 +99,12 @@ export function parseSteeredMessage(rawText: string): NostrMetadata {
     else if (result.eventId) result.threadRootId = result.eventId;
     return result;
 }
+
+/**
+ * A turn's prompt as its trace shows it: from the first `[Buzz event …]` header, without the context block buzz-acp puts
+ * before the events (scope, channel, hints). A prompt with no event block is shown whole.
+ */
+export function promptFromFirstEvent(prompt: string): string {
+    const at = prompt.search(/^\[Buzz event/m);
+    return at === -1 ? prompt : prompt.slice(at);
+}

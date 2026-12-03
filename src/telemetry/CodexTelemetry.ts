@@ -108,6 +108,8 @@ interface ThreadState {
     turns: Map<string, CodexTurnTrace>;
     /** The thread that spawned this one: its turns are traced under that thread's turn. */
     parentThreadId: string | null;
+    /** An ephemeral thread: a helper of the adapter (its title generation), not a thread of the agent's work. */
+    helper: boolean;
 }
 
 class Telemetry implements CodexTelemetry {
@@ -199,6 +201,7 @@ class Telemetry implements CodexTelemetry {
                 const id = typeof thread["id"] === "string" ? thread["id"] : null;
                 const parent = typeof thread["parentThreadId"] === "string" ? thread["parentThreadId"] : null;
                 if (id !== null && parent !== null) stateOf(threads, id).parentThreadId = parent;
+                if (id !== null && thread["ephemeral"] === true) stateOf(threads, id).helper = true;
                 break;
             }
             case "turn/started": {
@@ -284,6 +287,7 @@ class Telemetry implements CodexTelemetry {
         const state = stateOf(threads, id);
         state.model = result["model"];
         if (typeof result["reasoningEffort"] === "string") state.effort = result["reasoningEffort"];
+        if ((thread as Record<string, unknown>)["ephemeral"] === true) state.helper = true;
     }
 
     private startTurn(threads: Map<string, ThreadState>, threadId: string, turnId: string): void {
@@ -291,7 +295,7 @@ class Telemetry implements CodexTelemetry {
         if (state.turns.has(turnId)) return;
         const start = state.pendingStart;
         state.pendingStart = null;
-        const parentTurn = state.parentThreadId !== null
+        const parentTurn = state.parentThreadId !== null && !state.helper
             ? [...(threads.get(state.parentThreadId)?.turns.values() ?? [])].pop()
             : undefined;
         state.turns.set(turnId, new CodexTurnTrace(this.settings, {
@@ -302,6 +306,7 @@ class Telemetry implements CodexTelemetry {
             summary: start?.summary ?? null,
             prompt: start?.prompt ?? null,
             startedAt: start?.at ?? Date.now(),
+            helper: state.helper,
             parent: parentTurn
                 ? {context: parentTurn.contextForSubagent(threadId), sessionId: parentTurn.session, threadId: parentTurn.threadId}
                 : null,
@@ -330,7 +335,7 @@ class Telemetry implements CodexTelemetry {
 function stateOf(threads: Map<string, ThreadState>, threadId: string): ThreadState {
     let state = threads.get(threadId);
     if (!state) {
-        state = {model: null, effort: null, pendingStart: null, turns: new Map(), parentThreadId: null};
+        state = {model: null, effort: null, pendingStart: null, turns: new Map(), parentThreadId: null, helper: false};
         threads.set(threadId, state);
     }
     return state;
