@@ -105,6 +105,7 @@ import {findSupportedEffort} from "./ModelConfigOption";
 import {type ProviderStartupConfig, configOverride, expandConfigTables, NO_PROVIDER_STARTUP_CONFIG, workspaceOptionReader} from "./CodexConfigOverride";
 import {recordOrNull} from "./permissions/json";
 import {disableUnsupportedSkills, withoutUnsupportedSkills} from "./UnsupportedSkills";
+import type {CodexTelemetry} from "./telemetry/CodexTelemetry";
 export type {SessionMetadata, SessionMetadataWithThread} from "./SessionMetadata";
 /** A null turn marks unavailable outcome metadata, not a failed turn. */
 export type RecordedSubagentEntry = {item: ThreadItem; completed: boolean; turnId?: string} | {turn: Turn | null};
@@ -195,6 +196,7 @@ export class CodexAcpClient {
         codexConfig?: JsonObject,
         modelProvider?: string,
         private readonly mcpOverAcpToHttp?: McpOverAcpToHttp,
+        private readonly telemetry?: CodexTelemetry,
     ) {
         this.codexClient = codexClient;
         this.config = codexConfig ?? {};
@@ -202,6 +204,7 @@ export class CodexAcpClient {
         this.gatewayConfig = null;
         this.gatewayConfigSource = null;
         this.subagents = new CodexSubagentSubscriptions(codexClient);
+        telemetry?.observe(codexClient);
     }
 
     get appServerClient(): CodexAppServerClient {
@@ -217,7 +220,8 @@ export class CodexAcpClient {
      * that the agent set at runtime (gateway auth, `providers/set`) is copied by {@link adoptRoutingFrom}.
      */
     withAppServer(codexClient: CodexAppServerClient): CodexAcpClient {
-        const client = new CodexAcpClient(codexClient, this.config, this.modelProvider ?? undefined, this.mcpOverAcpToHttp);
+        const client = new CodexAcpClient(codexClient, this.config, this.modelProvider ?? undefined, this.mcpOverAcpToHttp,
+            this.telemetry);
         client.adoptRoutingFrom(this);
         return client;
     }
@@ -1030,6 +1034,8 @@ export class CodexAcpClient {
             modelProvider: this.getModelProvider(),
             cwd: request.cwd,
             ...(developerInstructions !== undefined && {developerInstructions}),
+            // Traces read each model call from the raw events; only `thread/start` can turn them on.
+            ...(this.telemetry?.rawEvents === true && {experimentalRawEvents: true}),
         });
 
         const codexModels = await this.fetchAvailableModels();

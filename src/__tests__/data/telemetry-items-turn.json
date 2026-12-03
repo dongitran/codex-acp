@@ -1,0 +1,133 @@
+[
+  {
+    "name": "agent_turn",
+    "status": "OK",
+    "attributes": {
+      "agent.name": "codex-canary",
+      "codex.llm_calls": 2,
+      "codex.thread_id": "019a0000-0000-7000-8000-000000000001",
+      "codex.turn_id": "019a0000-0000-7000-8000-0000000000a1",
+      "codex.turn.status": "completed",
+      "codex.turn.token_count.cache_read": 29000,
+      "codex.turn.token_count.completion": 130,
+      "codex.turn.token_count.prompt": 32200,
+      "codex.turn.token_count.reasoning": 40,
+      "codex.turn.token_count.total": 32330,
+      "input.mime_type": "text/plain",
+      "input.value": "[Context]\nChannel: eval-canary (#0b5c1d2e-3f40-4a5b-8c6d-7e8f90a1b2c3)\nReply in this thread.\n\n[Buzz event: @mention]\nEvent ID: 0000000000000000000000000000000000000000000000000000000000000a02\nChannel: eval-canary (#0b5c1d2e-3f40-4a5b-8c6d-7e8f90a1b2c3)\nKind: 9\nFrom: The Owner (npub: npub1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq, hex: 0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9)\nTime: 2026-12-03T04:20:00+00:00\nContent: @Codex Canary list the repository and look up mass upload\nParsed: root=0000000000000000000000000000000000000000000000000000000000000a01, parent=0000000000000000000000000000000000000000000000000000000000000a01",
+      "metadata": {
+        "agent": "codex-canary",
+        "project": "agent-infra",
+        "adapter_version": "<version>",
+        "model": "gpt-6.2-sol",
+        "reasoning_effort": "high",
+        "acp_session_id": "019a0000-0000-7000-8000-000000000001",
+        "codex_turn_id": "019a0000-0000-7000-8000-0000000000a1",
+        "channel_id": "0b5c1d2e-3f40-4a5b-8c6d-7e8f90a1b2c3",
+        "channel_name": "eval-canary",
+        "thread_root_id": "0000000000000000000000000000000000000000000000000000000000000a01",
+        "event_id": "0000000000000000000000000000000000000000000000000000000000000a02",
+        "reply_to_id": "0000000000000000000000000000000000000000000000000000000000000a01",
+        "sender_name": "The Owner"
+      },
+      "nostr.channel_id": "0b5c1d2e-3f40-4a5b-8c6d-7e8f90a1b2c3",
+      "nostr.channel_name": "eval-canary",
+      "nostr.event_id": "0000000000000000000000000000000000000000000000000000000000000a02",
+      "nostr.reply_to_id": "0000000000000000000000000000000000000000000000000000000000000a01",
+      "nostr.sender_name": "The Owner",
+      "nostr.thread_root_id": "0000000000000000000000000000000000000000000000000000000000000a01",
+      "openinference.span.kind": "AGENT",
+      "output.mime_type": "text/plain",
+      "output.value": "The repository has a README.",
+      "session.id": "0000000000000000000000000000000000000000000000000000000000000a01",
+      "tag.tags": [
+        "buzz",
+        "eval-canary"
+      ],
+      "user.id": "0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9"
+    },
+    "children": [
+      {
+        "name": "tool:exec_command",
+        "status": "OK",
+        "attributes": {
+          "codex.duration_ms": 12,
+          "codex.exit_code": 0,
+          "input.mime_type": "application/json",
+          "input.value": "{\"command\":\"ls\",\"cwd\":\"/work\"}",
+          "openinference.span.kind": "TOOL",
+          "output.mime_type": "text/plain",
+          "output.value": "README.md\n",
+          "session.id": "0000000000000000000000000000000000000000000000000000000000000a01",
+          "tool.call_id": "exec-a",
+          "tool.is_error": false,
+          "tool.name": "exec_command",
+          "tool.output_bytes": 10,
+          "tool.parameters": "{\"command\":\"ls\",\"cwd\":\"/work\"}"
+        }
+      },
+      {
+        "name": "llm:gpt-6.2-sol",
+        "status": "OK",
+        "attributes": {
+          "codex.input_messages.count": 1,
+          "codex.llm_call.index": 1,
+          "codex.turn_id": "019a0000-0000-7000-8000-0000000000a1",
+          "input.mime_type": "text/plain",
+          "input.value": "[user]\n[Context]\nChannel: eval-canary (#0b5c1d2e-3f40-4a5b-8c6d-7e8f90a1b2c3)\nReply in this thread.\n\n[Buzz event: @mention]\nEvent ID: 0000000000000000000000000000000000000000000000000000000000000a02\nChannel: eval-canary (#0b5c1d2e-3f40-4a5b-8c6d-7e8f90a1b2c3)\nKind: 9\nFrom: The Owner (npub: npub1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq, hex: 0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9)\nTime: 2026-12-03T04:20:00+00:00\nContent: @Codex Canary list the repository and look up mass upload\nParsed: root=0000000000000000000000000000000000000000000000000000000000000a01, parent=0000000000000000000000000000000000000000000000000000000000000a01",
+          "llm.input_messages.0.message.content": "[Context]\nChannel: eval-canary (#0b5c1d2e-3f40-4a5b-8c6d-7e8f90a1b2c3)\nReply in this thread.\n\n[Buzz event: @mention]\nEvent ID: 0000000000000000000000000000000000000000000000000000000000000a02\nChannel: eval-canary (#0b5c1d2e-3f40-4a5b-8c6d-7e8f90a1b2c3)\nKind: 9\nFrom: The Owner (npub: npub1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq, hex: 0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9)\nTime: 2026-12-03T04:20:00+00:00\nContent: @Codex Canary list the repository and look up mass upload\nParsed: root=0000000000000000000000000000000000000000000000000000000000000a01, parent=0000000000000000000000000000000000000000000000000000000000000a01",
+          "llm.input_messages.0.message.role": "user",
+          "llm.invocation_parameters": "{\"model\":\"gpt-6.2-sol\",\"reasoning_effort\":\"high\",\"reasoning_summary\":\"auto\"}",
+          "llm.model_name": "gpt-6.2-sol",
+          "llm.output_messages.0.message.role": "assistant",
+          "llm.output_messages.0.message.tool_calls.0.tool_call.function.arguments": "{\"command\":\"ls\",\"cwd\":\"/work\"}",
+          "llm.output_messages.0.message.tool_calls.0.tool_call.function.name": "exec_command",
+          "llm.output_messages.0.message.tool_calls.0.tool_call.id": "exec-a",
+          "llm.provider": "openai",
+          "llm.system": "openai",
+          "llm.token_count.completion": 120,
+          "llm.token_count.completion_details.reasoning": 40,
+          "llm.token_count.prompt": 16000,
+          "llm.token_count.prompt_details.cache_read": 13000,
+          "llm.token_count.prompt_details.cache_write": 0,
+          "llm.token_count.total": 16120,
+          "openinference.span.kind": "LLM",
+          "output.mime_type": "text/plain",
+          "output.value": "→ exec_command({\"command\":\"ls\",\"cwd\":\"/work\"})",
+          "session.id": "0000000000000000000000000000000000000000000000000000000000000a01"
+        }
+      },
+      {
+        "name": "llm:gpt-6.2-sol",
+        "status": "OK",
+        "attributes": {
+          "codex.input_messages.count": 1,
+          "codex.llm_call.index": 2,
+          "codex.turn_id": "019a0000-0000-7000-8000-0000000000a1",
+          "input.mime_type": "text/plain",
+          "input.value": "[tool result exec_command]\nREADME.md\n",
+          "llm.input_messages.0.message.content": "README.md\n",
+          "llm.input_messages.0.message.name": "exec_command",
+          "llm.input_messages.0.message.role": "tool",
+          "llm.input_messages.0.message.tool_call_id": "exec-a",
+          "llm.invocation_parameters": "{\"model\":\"gpt-6.2-sol\",\"reasoning_effort\":\"high\",\"reasoning_summary\":\"auto\"}",
+          "llm.model_name": "gpt-6.2-sol",
+          "llm.output_messages.0.message.content": "The repository has a README.",
+          "llm.output_messages.0.message.role": "assistant",
+          "llm.provider": "openai",
+          "llm.system": "openai",
+          "llm.token_count.completion": 10,
+          "llm.token_count.completion_details.reasoning": 0,
+          "llm.token_count.prompt": 16200,
+          "llm.token_count.prompt_details.cache_read": 16000,
+          "llm.token_count.prompt_details.cache_write": 0,
+          "llm.token_count.total": 16210,
+          "openinference.span.kind": "LLM",
+          "output.mime_type": "text/plain",
+          "output.value": "The repository has a README.",
+          "session.id": "0000000000000000000000000000000000000000000000000000000000000a01"
+        }
+      }
+    ]
+  }
+]

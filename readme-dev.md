@@ -15,6 +15,10 @@ Set `CODEX_PATH` to run a different Codex binary; versions other than the one sp
 - `CODEX_ACP_APP_SERVER_CRASH_LIMIT` - how many crashes of the Codex app-server in the crash window stop its automatic restart (default `5`).
 - `CODEX_ACP_APP_SERVER_CRASH_WINDOW_MS` - the crash window in milliseconds (default `300000`, 5 minutes).
 - `CODEX_ACP_PROMPT_SUGGESTIONS` - set to `false` to turn off the predicted follow-up prompt for AIR. It costs one extra model call per turn on the session's model, mostly from cached context.
+- `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` - turns on [traces](docs/telemetry.md) of each turn, sent to this OTLP/HTTP URL (Arize Phoenix: `http://<host>:6006/v1/traces`). `OTEL_EXPORTER_OTLP_ENDPOINT` is the base URL alternative.
+- `OTEL_SERVICE_NAME`, `PHOENIX_PROJECT_NAME`, `PHOENIX_API_KEY` - the traces' service name (default `codex-agent`), Phoenix project (default `default`) and API key.
+- `OTEL_CAPTURE_LLM_MESSAGES` - `true` records each model call's messages and tool definitions in its trace.
+- `OTEL_CAPTURE_TOOL_OUTPUT` - whose tool output traces record: `true`, `false` (default), or tool names with `*` wildcards, comma-separated.
 
 ### Quick start
 
