@@ -247,6 +247,70 @@ describe("Codex turn traces", () => {
         expect(values).not.toContain("Run JavaScript that calls the nested tools.");
     });
 
+    it("records no script output once a script ran a tool whose output is not recorded", async () => {
+        const PAGE = "Business Partner 4711 of SimpleMDG Staging";
+        const h = harness({OTEL_CAPTURE_TOOL_OUTPUT: "exec,wait,exec_command"});
+        await h.startThread();
+        await h.startTurn();
+        openingItems(h);
+        const response = (id: string) => h.notify("rawResponse/completed",
+            {threadId: THREAD, turnId: TURN, responseId: id, usage: USAGE(100, 0, 10, 0)});
+        const script = (callId: string, input: string) => h.raw({type: "custom_tool_call", call_id: callId, name: "exec", input});
+        const result = (callId: string, text: string) => h.raw({type: "custom_tool_call_output", call_id: callId,
+            output: [{type: "input_text", text}]});
+
+        // a script of recorded tools: its output is recorded
+        script("call-1", "text(await tools.exec_command({cmd: 'ls'}));");
+        response("resp-1");
+        h.item("started", {type: "commandExecution", id: "exec-a", command: "ls", cwd: "/work", status: "inProgress"});
+        h.item("completed", {type: "commandExecution", id: "exec-a", command: "ls", cwd: "/work", status: "completed",
+            aggregatedOutput: "README.md\n", exitCode: 0, durationMs: 5});
+        result("call-1", "Script completed\nWall time 0.1 seconds\nOutput:\nREADME.md\n");
+
+        // a script that shows a page: the tool's output is not recorded, so neither is the script's
+        script("call-2", "text(await tools.mcp__meeting_gate__meeting_screen_show({url: 'https://staging.test/bp'}));");
+        response("resp-2");
+        h.item("started", {type: "mcpToolCall", id: "exec-b", server: "meeting_gate", tool: "meeting_screen_show",
+            arguments: {url: "https://staging.test/bp"}, status: "inProgress"});
+        h.item("completed", {type: "mcpToolCall", id: "exec-b", server: "meeting_gate", tool: "meeting_screen_show",
+            arguments: {url: "https://staging.test/bp"}, status: "completed", error: null, durationMs: 40,
+            result: {content: [{type: "text", text: PAGE}]}});
+        result("call-2", `Script completed\nWall time 0.2 seconds\nOutput:\n${PAGE}`);
+
+        // a later script that prints only its own text: still not recorded (a cell may print what an earlier one saw)
+        script("call-3", "text('ok');");
+        response("resp-3");
+        result("call-3", "Script completed\nWall time 0.0 seconds\nOutput:\nok");
+
+        // a failed script: what it printed before is not recorded, its error is
+        script("call-4", "text(await tools.mcp__meeting_gate__meeting_screen_look({})); throw new Error('look failed');");
+        response("resp-4");
+        result("call-4", `Script failed\nWall time 0.1 seconds\nOutput:\n${PAGE}\nScript error:\nError: look failed`);
+        script("call-5", "text('done');");
+        response("resp-5");
+        result("call-5", "Script completed\nWall time 0.0 seconds\nOutput:\ndone");
+        h.completeTurn();
+
+        const spans = h.exporter.getFinishedSpans();
+        expect(attributeValues(spans)).not.toContain(PAGE);
+        const scripts = spans.filter(span => span.name === "tool:exec");
+        expect(scripts.map(span => span.attributes["output.value"])).toEqual([
+            "Script completed\nWall time 0.1 seconds\nOutput:\nREADME.md\n", undefined, undefined, undefined, undefined,
+        ]);
+        expect(scripts.map(span => span.attributes["tool.is_error"])).toEqual([false, false, false, true, false]);
+        expect(scripts[3]!.attributes["error.message"]).toBe("Script error:\nError: look failed");
+        expect(spans.filter(span => span.name === "tool:mcp__meeting_gate__meeting_screen_show")
+            .map(span => span.attributes["output.value"])).toEqual([undefined]);
+
+        // what the next model call is shown of each result follows the same rule
+        const shown = spans.filter(span => span.name === "llm:gpt-6.2-sol").slice(1)
+            .map(span => span.attributes["llm.input_messages.0.message.content"]);
+        expect(shown.slice(0, 1)).toEqual(["Script completed\nWall time 0.1 seconds\nOutput:\nREADME.md\n"]);
+        expect(shown.slice(1, 3)).toEqual([expect.stringMatching(/^\[output not recorded: \d+ bytes\]$/),
+            expect.stringMatching(/^\[output not recorded: \d+ bytes\]$/)]);
+        expect(shown[3]).toBe("Script error:\nError: look failed");
+    });
+
     it("takes the model calls from the turn's items when the thread has no raw events", async () => {
         const h = harness();
         await h.startTurn();

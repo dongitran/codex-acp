@@ -16,7 +16,7 @@ cannot be recorded is skipped.
 | `PHOENIX_PROJECT_NAME` | The Phoenix project: the `x-project-name` header and `openinference.project.name` (default `default`). |
 | `PHOENIX_API_KEY` | Sent as `Authorization: Bearer …` when set. |
 | `OTEL_CAPTURE_LLM_MESSAGES` | `true` records the messages of each model call and the tool definitions it was given. Otherwise a model call keeps its message roles and names, the names of the tools it called and its token counts only. |
-| `OTEL_CAPTURE_TOOL_OUTPUT` | Whose output a trace records: `true` (every tool), `false` or unset (none), or tool names with `*` wildcards, comma-separated, each matched against a tool's name (`exec`, `exec_command`, `mcp__knowledge__knowledge_search`) and an MCP tool's own name (`knowledge_search`). A failed tool's error is recorded whatever the setting. |
+| `OTEL_CAPTURE_TOOL_OUTPUT` | Whose output a trace records: `true` (every tool), `false` or unset (none), or tool names with `*` wildcards, comma-separated, each matched against a tool's name (`exec`, `exec_command`, `mcp__knowledge__knowledge_search`) and an MCP tool's own name (`knowledge_search`). A failed tool's error is recorded whatever the setting. In code mode a script's result (`exec`, `wait`) holds what it printed, the output of the tools it called among it: once a script ran a tool whose output is not recorded, no script result of the turn is, and a failed script keeps its error only. |
 
 ## Spans
 

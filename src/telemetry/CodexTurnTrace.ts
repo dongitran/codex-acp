@@ -20,6 +20,8 @@ const RENDERED_CHARS = 8192;
 /** Most tool definitions a model call lists, and the cut of each. */
 const MAX_TOOL_SCHEMAS = 64;
 const TOOL_SCHEMA_CHARS = 4096;
+/** Codex's code mode: the model's `exec` runs a script that calls the other tools, `wait` resumes a script that yielded. */
+const CODE_MODE_TOOLS = new Set(["exec", "wait"]);
 
 /** What every turn of the process is traced with. */
 export interface TraceSettings {
@@ -120,6 +122,8 @@ export class CodexTurnTrace {
     /** Items that are the same call as a model's tool call (no code mode): no span of their own. */
     private readonly mergedItems = new Set<string>();
     private readonly toolNames = new Map<string, string>();
+    /** A script of code mode ran a tool whose output is not recorded: the scripts' own output is not recorded either. */
+    private withheldNested = false;
     private toolSpans = 0;
     /** The threads each sub-agent tool call (spawn, message, wait …) is about, keyed by its item id. */
     private readonly subagentCalls = new Map<string, string[]>();
@@ -650,19 +654,26 @@ export class CodexTurnTrace {
         const name = this.toolNames.get(callId) ?? (str(item["name"]) || "tool");
         const output = item["type"] === "tool_search_output" ? {tools: toolNames(arrayOf(item["tools"]))} : item["output"];
         const text = outputText(output);
-        const failed = name === "exec" ? /^Script error/m.test(text.slice(0, 256)) : false;
+        const codeMode = CODE_MODE_TOOLS.has(name);
+        // A script's result opens with its status: `Script completed`, `running`, `terminated` or `failed`.
+        const failed = codeMode && /^Script (failed|error)\b/.test(text);
+        // `exec` and `wait` return what the script printed, the output of the tools it called among it: once a script
+        // ran a tool whose output is not recorded, none of the turn's script results is.
+        const recorded = this.settings.capturesOutput(name) && !(codeMode && this.withheldNested);
+        // What went wrong stays, whatever the policy; what the script printed before it failed does not.
+        const shown = recorded ? text : failed ? scriptError(text) : null;
         this.feed({
             role: "tool",
             toolCallId: callId,
             name,
-            content: this.settings.capturesOutput(name) || failed
-                ? clean(text, TOOL_RESULT_IN_INPUT_CHARS)
+            content: shown !== null
+                ? clean(shown, TOOL_RESULT_IN_INPUT_CHARS)
                 : `[output not recorded: ${byteSize(output)} bytes]`,
         });
         const open = this.modelTools.get(callId);
         if (!open) return;
         this.modelTools.delete(callId);
-        this.finishToolSpan(open, text, failed, byteSize(output), {});
+        this.finishToolSpan(open, shown ?? "", failed, byteSize(output), {}, recorded);
     }
 
     private itemToolStarted(itemId: string, name: string, params: unknown): void {
@@ -675,6 +686,7 @@ export class CodexTurnTrace {
         }
         this.toolNames.set(itemId, name);
         const parent = this.innermostModelTool();
+        if (parent && CODE_MODE_TOOLS.has(parent.name) && !this.settings.capturesOutput(name)) this.withheldNested = true;
         const span = this.startToolSpan(name, itemId, params,
             parent ? trace.setSpan(this.rootContext, parent.span) : this.rootContext);
         if (span) this.itemTools.set(itemId, {span, name});
@@ -733,10 +745,13 @@ export class CodexTurnTrace {
         }, parent);
     }
 
-    private finishToolSpan(tool: OpenTool, text: string, failed: boolean, bytes: number, extra: Attributes): void {
+    private finishToolSpan(
+        tool: OpenTool, text: string, failed: boolean, bytes: number, extra: Attributes,
+        record: boolean = this.settings.capturesOutput(tool.name),
+    ): void {
         const span = tool.span;
         span.setAttributes({...extra, "tool.output_bytes": bytes, "tool.is_error": failed});
-        if (this.settings.capturesOutput(tool.name) && text) {
+        if (record && text) {
             span.setAttributes({"output.value": clean(text, MESSAGE_CHARS), "output.mime_type": "text/plain"});
         }
         if (failed) {
@@ -878,6 +893,12 @@ function qualifiedName(item: Json): string {
     const name = str(item["name"]) || "tool";
     const namespace = str(item["namespace"]);
     return namespace && namespace !== "functions" ? `${namespace}.${name}` : name;
+}
+
+/** What a failed script reports: its error, without the output it printed before. */
+function scriptError(text: string): string {
+    const at = text.search(/^Script error/m);
+    return at === -1 ? "Script failed" : text.slice(at);
 }
 
 /** The text of a tool's output: a string, or its content items' text. */
