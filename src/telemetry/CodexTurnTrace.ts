@@ -1,6 +1,6 @@
 import {ROOT_CONTEXT, SpanStatusCode, trace, type Attributes, type Context, type Span, type Tracer} from "@opentelemetry/api";
 import {logger} from "../Logger";
-import {parseNostrContext, parseSteeredMessage, type NostrMetadata} from "./NostrContext";
+import {parseNostrContext, parseSteeredMessage, promptFromFirstEvent, type NostrMetadata} from "./NostrContext";
 import {byteSize, clean, redactSecrets, safeJson, truncate} from "./TraceRedaction";
 
 /** Most model calls one turn records; a runaway loop cannot flood the trace. */
@@ -44,6 +44,8 @@ export interface TurnTraceStart {
     /** The turn's prompt as `turn/start` sent it, when this adapter started the turn. */
     prompt: string | null;
     startedAt: number;
+    /** A turn of an ephemeral helper thread (the adapter's title generation): it belongs to no session. */
+    helper: boolean;
     /** A sub-agent's turn: the span of the parent's turn (or of its tool call) and the parent's session. */
     parent: {context: Context, sessionId: string, threadId: string} | null;
 }
@@ -101,6 +103,7 @@ export class CodexTurnTrace {
     private readonly rootContext: Context;
     private sessionId: string;
     private readonly isSubagent: boolean;
+    private readonly helper: boolean;
     private model: string;
     private readonly effort: string | null;
     private readonly summary: string | null;
@@ -130,7 +133,8 @@ export class CodexTurnTrace {
 
     private readonly steers = new Map<string, Span>();
     private steersSeen = 0;
-    private readonly agentMessages: string[] = [];
+    /** What the agent said in the turn, with Codex's label of each: `commentary` while it works, `final_answer`. */
+    private readonly agentMessages: Array<{text: string, phase: string}> = [];
 
     constructor(settings: TraceSettings, start: TurnTraceStart) {
         this.settings = settings;
@@ -140,14 +144,18 @@ export class CodexTurnTrace {
         this.effort = start.effort;
         this.summary = start.summary;
         this.isSubagent = start.parent !== null;
+        this.helper = start.helper;
         this.sessionId = start.parent?.sessionId ?? start.threadId;
         this.lastInputAt = start.startedAt;
-        this.root = settings.tracer.startSpan("agent_turn", {
+        // A helper turn is no turn of the agent: its own span name and kind keep it out of the agent's sessions and of
+        // a filter on `agent_turn`, and it carries no session.
+        this.root = settings.tracer.startSpan(this.helper ? "helper_turn" : "agent_turn", {
             startTime: new Date(start.startedAt),
             attributes: {
-                "openinference.span.kind": "AGENT",
-                "session.id": this.sessionId,
-                "user.id": "anonymous",
+                "openinference.span.kind": this.helper ? "CHAIN" : "AGENT",
+                ...this.sessionAttribute(),
+                ...(!this.helper && {"user.id": "anonymous"}),
+                ...(this.helper && {"tag.tags": ["codex-helper"], "codex.helper": true}),
                 "agent.name": this.isSubagent ? `${settings.serviceName}/subagent` : settings.serviceName,
                 "codex.thread_id": start.threadId,
                 "codex.turn_id": start.turnId,
@@ -177,12 +185,17 @@ export class CodexTurnTrace {
         if (this.promptSet || this.ended) return;
         this.guard("set the prompt", () => {
             this.promptSet = true;
+            if (this.helper) {
+                // A title prompt quotes the user's message, its Buzz ids included: they name no session of its own.
+                this.root.setAttributes({"input.value": clean(text, RENDERED_CHARS), "input.mime_type": "text/plain"});
+                return;
+            }
             const meta = parseNostrContext(text);
             if (!this.isSubagent && meta.threadRootId) this.sessionId = meta.threadRootId;
             this.root.setAttributes({
-                "session.id": this.sessionId,
+                ...this.sessionAttribute(),
                 "user.id": meta.senderPubkey ?? "anonymous",
-                "input.value": clean(text, RENDERED_CHARS),
+                "input.value": clean(promptFromFirstEvent(text), RENDERED_CHARS),
                 "input.mime_type": "text/plain",
                 "tag.tags": ["buzz", ...(meta.channelName ? [meta.channelName] : [])],
                 ...nostrAttributes(meta),
@@ -345,7 +358,7 @@ export class CodexTurnTrace {
             switch (str(item["type"])) {
                 case "agentMessage": {
                     const text = str(item["text"]);
-                    if (text) this.agentMessages.push(text);
+                    if (text) this.agentMessages.push({text, phase: str(item["phase"])});
                     if (!this.rawSeen) this.output().text.push(text);
                     break;
                 }
@@ -442,7 +455,7 @@ export class CodexTurnTrace {
                 startTime: new Date(at),
                 attributes: {
                     "openinference.span.kind": "CHAIN",
-                    "session.id": this.sessionId,
+                    ...this.sessionAttribute(),
                     "input.value": clean(text, RENDERED_CHARS),
                     "input.mime_type": "text/plain",
                     "steer.client_id": clientId,
@@ -475,7 +488,10 @@ export class CodexTurnTrace {
             this.modelTools.clear();
             for (const clientId of [...this.steers.keys()]) this.endSteer(clientId, false);
 
-            const output = this.agentMessages.join("\n\n");
+            // The turn's answer is what Codex labels the final answer; the notes it wrote while working are in the
+            // model calls. A turn with no label (an older Codex) answers with everything the agent said.
+            const finals = this.agentMessages.filter(message => message.phase === "final_answer");
+            const output = (finals.length > 0 ? finals : this.agentMessages).map(message => message.text).join("\n\n");
             this.root.setAttributes({
                 ...(output && {"output.value": clean(output, RENDERED_CHARS), "output.mime_type": "text/plain"}),
                 "codex.turn.status": status,
@@ -500,6 +516,11 @@ export class CodexTurnTrace {
         } catch (err) {
             logger.error("Could not end a turn's trace", err);
         }
+    }
+
+    /** The session a span belongs to: none for a helper turn. */
+    private sessionAttribute(): Attributes {
+        return this.helper ? {} : {"session.id": this.sessionId};
     }
 
     private setMetadata(meta: NostrMetadata): void {
@@ -566,7 +587,7 @@ export class CodexTurnTrace {
         const capture = this.settings.captureMessages;
         const attributes: Attributes = {
             "openinference.span.kind": "LLM",
-            "session.id": this.sessionId,
+            ...this.sessionAttribute(),
             "llm.model_name": this.model,
             "llm.provider": "openai",
             "llm.system": "openai",
@@ -735,7 +756,7 @@ export class CodexTurnTrace {
         return this.settings.tracer.startSpan(isAgent ? `agent:${name}` : `tool:${name}`, {
             attributes: {
                 "openinference.span.kind": isAgent ? "AGENT" : "TOOL",
-                "session.id": this.sessionId,
+                ...this.sessionAttribute(),
                 "tool.name": name,
                 "tool.call_id": callId,
                 "tool.parameters": input,
