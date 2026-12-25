@@ -3,6 +3,7 @@ import {isMcpServerAcp, RequestError} from "@agentclientprotocol/sdk/unstable";
 import type * as acpV2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type {McpServerHttpDeclaration} from "@agentclientprotocol/sdk/experimental/mcp-http";
 import type {JsonObject} from "./CodexAcpClient";
+import {hideFromLogs} from "./LogRedaction";
 import {isAbsoluteProtocolPath} from "./PathUtils";
 import type {McpStartupFailure} from "./mcp/McpStartupTracker";
 
@@ -110,6 +111,7 @@ export async function prepareMcpServer(server: NormalizedMcpServer, settings: Js
                 "env": Object.fromEntries(server.env.map(env => [env.name, env.value])),
             }};
         case "http":
+            hideFromLogs(server.url, server.headers);
             return {name, bridged, config: {
                 ...settings,
                 "url": server.url,

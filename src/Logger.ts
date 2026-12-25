@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import {redactHiddenValues} from "./LogRedaction";
 
 interface LogContext {
     [key: string]: unknown;
@@ -33,7 +34,7 @@ class Logger {
     error(message: string, err: unknown) {
         const formattedError = this.formatError(err);
         if (!this.logFilePath) {
-            console.error(`[SYSTEM_ERROR] ${message}: ${formattedError}`);
+            console.error(redactHiddenValues(`[SYSTEM_ERROR] ${message}: ${formattedError}`));
             return;
         }
         this.log(`[SYSTEM_ERROR] ${message}`, {exception: formattedError});
@@ -46,7 +47,7 @@ class Logger {
             const serializedContext = ` ${JSON.stringify({pid: process.pid, ...context})}`;
 
             if (!message.startsWith('[')) message = `[SYS] ${message}`;
-            const line = `${timestamp} ${message}${serializedContext}`;
+            const line = redactHiddenValues(`${timestamp} ${message}${serializedContext}`);
             fs.appendFileSync(this.logFilePath, `${line}\n`);
         } catch (ex) {
             console.error("Logger write failed", ex);

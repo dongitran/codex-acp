@@ -60,7 +60,9 @@ Every value is cut (8,192 characters for a message, a tool's input or its output
   `PASSWORD`, `API_KEY`, `PRIVATE_KEY`, `CREDENTIAL`, `AUTH_TAG` …);
 - keys known by their shape: Nostr `nsec1…`, `sk-…` API keys, GitLab and GitHub tokens, Google OAuth tokens, JWTs;
 - values known by their place: `PRIVATE-TOKEN` and `Authorization` headers, a URL's password, and the token fields of
-  JSON (`access_token`, `refresh_token`, `id_token`, `api_key`), as in Codex's `auth.json`.
+  JSON (`access_token`, `refresh_token`, `id_token`, `api_key`), as in Codex's `auth.json`;
+- the URL of each MCP server that the client gives the adapter, and its query string and header values of 8
+  characters or more (Codex's errors quote the URL).
 
 One turn records at most 400 model calls, 1,000 tool calls and 200 steered messages; a model call shows at most 48
 input messages (the newest) and 64 tool definitions. A turn still running when the adapter is killed is not exported.

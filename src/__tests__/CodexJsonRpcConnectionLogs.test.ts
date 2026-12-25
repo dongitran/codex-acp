@@ -104,6 +104,40 @@ describe("attachLogs", () => {
         }
     });
 
+    it("hides a client's MCP server, also when two chunks split its address", async () => {
+        const directory = fs.mkdtempSync(path.join(os.tmpdir(), "app-server-logs-"));
+        try {
+            vi.stubEnv("APP_SERVER_LOGS", directory);
+            vi.resetModules();
+            const fresh = await import("../CodexJsonRpcConnection");
+            const {hideFromLogs} = await import("../LogRedaction");
+            hideFromLogs("http://127.0.0.1:4711/mcp", [{value: "Bearer session-token"}, {value: "v1"}]);
+            const proc = fakeProcess(fresh.attachLogs);
+
+            proc.stdout.emit("data", Buffer.from("error sending request for url (http://127.0."));
+            proc.stdout.emit("data", Buffer.from("0.1:4711/mcp): session-token refused, v1\n"));
+
+            // The bearer token is hidden on its own too; a short header value is not.
+            expect(fs.readFileSync(path.join(directory, "app-server.log"), "utf8"))
+                .toContain("[OUT] error sending request for url ([REDACTED]): [REDACTED] refused, v1\n");
+        } finally {
+            fs.rmSync(directory, {recursive: true, force: true});
+        }
+    });
+
+    it("hides a client's MCP server from stderr when there is no log file", async () => {
+        vi.stubEnv("APP_SERVER_LOGS", "");
+        vi.resetModules();
+        const {logger: freshLogger} = await import("../Logger");
+        const {hideFromLogs} = await import("../LogRedaction");
+        hideFromLogs("http://127.0.0.1:4711/mcp", []);
+        const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+
+        freshLogger.error("MCP call failed", "no answer from http://127.0.0.1:4711/mcp");
+
+        expect(stderr.mock.calls).toEqual([["[SYSTEM_ERROR] MCP call failed: no answer from [REDACTED]"]]);
+    });
+
     it("is off without APP_SERVER_LOGS", async () => {
         vi.stubEnv("APP_SERVER_LOGS", "");
         vi.resetModules();

@@ -84,6 +84,26 @@ export function spawnCodexProcess(
     return spawn(process.execPath, [bundledCodexPath, ...args], {env});
 }
 
+/** Passes on whole lines, so that a value that the log hides is not split between two of them. */
+function wholeLines(write: (text: string) => void): {add(chunk: string): void; flush(): void} {
+    let rest = "";
+    return {
+        add(chunk) {
+            const end = chunk.lastIndexOf("\n") + 1;
+            if (end === 0) {
+                rest += chunk;
+                return;
+            }
+            write(rest + chunk.slice(0, end));
+            rest = chunk.slice(end);
+        },
+        flush() {
+            if (rest) write(rest);
+            rest = "";
+        },
+    };
+}
+
 /**
  * Logs the traffic of the app-server.
  * The listeners stay attached when logging is off, so that stderr keeps draining,
@@ -100,12 +120,16 @@ export function attachLogs(proc: ChildProcessWithoutNullStreams) {
         return originalWrite(chunk, encoding, callback);
     };
 
+    const errors = wholeLines(text => logger.log(`[ERR] ${text}`));
+    const output = wholeLines(text => logger.log(`[OUT] ${text}`));
     proc.stderr.on("data", (data) => {
-        if (logger.enabled) logger.log(`[ERR] ${data.toString()}`);
+        if (logger.enabled) errors.add(data.toString());
     });
     proc.stdout.on("data", (data: Buffer) => {
-        if (logger.enabled) logger.log(`[OUT] ${data.toString()}`);
+        if (logger.enabled) output.add(data.toString());
     });
+    proc.stderr.on("end", errors.flush);
+    proc.stdout.on("end", output.flush);
     proc.on("exit", (code) => {
         logger.log(`[EXIT] code: ${code?.toString()}`);
     });
