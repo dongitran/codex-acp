@@ -1,5 +1,7 @@
 /** What a trace may hold of a value: secrets masked, long text cut, tool output only where it is asked for. */
 
+import {redactHiddenValues} from "../LogRedaction";
+
 const REDACTED = "[REDACTED]";
 
 /** Secrets known by their shape. */
@@ -65,10 +67,13 @@ function secretsOfEnvironment(): string[] {
     return processSecrets;
 }
 
-/** The text of `input` with every secret masked: the environment's, and those known by their shape or place. */
+/**
+ * The text of `input` with every secret masked: the environment's, those known by their shape or place, and the client's
+ * MCP servers.
+ */
 export function redactSecrets(input: unknown): string {
     if (input === null || input === undefined) return "";
-    let text = typeof input === "string" ? input : safeJson(input);
+    let text = redactHiddenValues(typeof input === "string" ? input : safeJson(input));
     for (const secret of secretsOfEnvironment()) {
         if (text.includes(secret)) text = text.split(secret).join(REDACTED);
     }
