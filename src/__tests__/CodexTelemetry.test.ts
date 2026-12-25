@@ -364,6 +364,43 @@ describe("Codex turn traces", () => {
             expect([...sessions]).toEqual([ROOT_ID]);
         });
 
+    it("keeps an ephemeral ACP session and its sub-agent in the agent's session, unlike a helper thread", async () => {
+        const SUBAGENT = "019a0000-0000-7000-8000-000000000003";
+        const SUBAGENT_TURN = "019a0000-0000-7000-8000-0000000000c1";
+        const mocks = createMockConnections();
+        const appServer = new CodexAppServerClient(mocks.mockCodexConnection);
+        const exporter = new InMemorySpanExporter();
+        const telemetry = initTelemetry({env: {}, spanProcessors: [new SimpleSpanProcessor(exporter)]})!;
+        const client = new CodexAcpClient(appServer, {}, undefined, undefined, telemetry);
+        const notify = (method: string, params: Record<string, unknown>) => {
+            mocks.getUnhandledNotificationHandler()!({method, params});
+        };
+        mocks.mockCodexConnection.sendRequest.mockImplementation(async (method: string) => method === "thread/start"
+            ? {thread: {id: THREAD, ephemeral: true}, model: "gpt-6.2-sol", reasoningEffort: "high"}
+            : undefined);
+        vi.spyOn(appServer, "hasExperimentalFeature").mockResolvedValue(true);
+        await client.initialize({});
+        vi.spyOn(appServer, "listSkills").mockResolvedValue({data: []});
+        vi.spyOn(appServer, "configRead").mockResolvedValue({config: {}, origins: {}, layers: []} as any);
+        vi.spyOn(appServer, "listModels").mockResolvedValue({data: [createTestModel({id: "gpt-6.2-sol"})], nextCursor: null});
+
+        await client.newSession({cwd: "/work", mcpServers: [], _meta: {codex: {ephemeral: true}}});
+        notify("thread/started", {thread: {id: THREAD, ephemeral: true}});
+        notify("turn/started", {threadId: THREAD, turn: {id: TURN, status: "inProgress", error: null}});
+        notify("item/started", {threadId: THREAD, turnId: TURN,
+            item: {type: "userMessage", id: "user-1", clientId: null, content: [{type: "text", text: PROMPT}]}});
+        notify("thread/started", {thread: {id: SUBAGENT, ephemeral: true, parentThreadId: THREAD}});
+        notify("turn/started", {threadId: SUBAGENT, turn: {id: SUBAGENT_TURN, status: "inProgress", error: null}});
+        notify("turn/completed", {threadId: SUBAGENT, turn: {id: SUBAGENT_TURN, status: "completed", error: null}});
+        notify("turn/completed", {threadId: THREAD, turn: {id: TURN, status: "completed", error: null}});
+
+        expect(exporter.getFinishedSpans()
+            .map(span => [span.name, span.attributes["agent.name"], span.attributes["session.id"]])).toEqual([
+            ["agent_turn", "codex-agent/subagent", ROOT_ID],
+            ["agent_turn", "codex-agent", ROOT_ID],
+        ]);
+    });
+
     it("shows a turn's prompt from its first event block, and its answer as the final answer", async () => {
         const h = harness();
         await h.startThread();

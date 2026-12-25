@@ -1109,6 +1109,7 @@ export class CodexAcpClient {
             await this.codexClient.threadUnsubscribe({threadId: response.thread.id});
             throw RequestError.invalidRequest(undefined, "Codex did not create an ephemeral session.");
         }
+        if (ephemeral) this.telemetry?.ephemeralSessionStarted(response.thread.id);
         this.threadSkillRoots.remember(response.thread.id, skillRoots);
 
         const codexModels = await this.fetchAvailableModels();

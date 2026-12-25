@@ -21,6 +21,11 @@ export interface CodexTelemetry {
     readonly rawEvents: boolean;
     /** Traces the turns of one app-server connection. Returns what stops it. */
     observe(client: CodexAppServerClient): () => void;
+    /**
+     * An ephemeral thread is taken for a helper of the adapter (its title generation). This one is not: the client
+     * opened it as an ACP session, so its turns and its sub-agents' turns are the agent's.
+     */
+    ephemeralSessionStarted(threadId: string): void;
     /** Exports the finished spans now, waiting at most a moment. */
     flush(): Promise<void>;
     shutdown(): Promise<void>;
@@ -108,8 +113,8 @@ interface ThreadState {
     turns: Map<string, CodexTurnTrace>;
     /** The thread that spawned this one: its turns are traced under that thread's turn. */
     parentThreadId: string | null;
-    /** An ephemeral thread: a helper of the adapter (its title generation), not a thread of the agent's work. */
-    helper: boolean;
+    /** An ephemeral thread: a helper of the adapter (its title generation), unless it is or serves an ACP session. */
+    ephemeral: boolean;
 }
 
 class Telemetry implements CodexTelemetry {
@@ -118,6 +123,7 @@ class Telemetry implements CodexTelemetry {
     private exportErrors = 0;
     /** The threads of each connection observed, so that shutting down ends their open turns first. */
     private readonly observed = new Set<Map<string, ThreadState>>();
+    private readonly ephemeralSessions = new Set<string>();
 
     constructor(private readonly provider: NodeTracerProvider, private readonly settings: TraceSettings) {
     }
@@ -142,6 +148,10 @@ class Telemetry implements CodexTelemetry {
             this.observed.delete(threads);
             this.endAll(threads, "lost", "the adapter stopped tracing this app-server");
         };
+    }
+
+    ephemeralSessionStarted(threadId: string): void {
+        this.ephemeralSessions.add(threadId);
     }
 
     flush(): Promise<void> {
@@ -201,7 +211,7 @@ class Telemetry implements CodexTelemetry {
                 const id = typeof thread["id"] === "string" ? thread["id"] : null;
                 const parent = typeof thread["parentThreadId"] === "string" ? thread["parentThreadId"] : null;
                 if (id !== null && parent !== null) stateOf(threads, id).parentThreadId = parent;
-                if (id !== null && thread["ephemeral"] === true) stateOf(threads, id).helper = true;
+                if (id !== null && thread["ephemeral"] === true) stateOf(threads, id).ephemeral = true;
                 break;
             }
             case "turn/started": {
@@ -287,7 +297,7 @@ class Telemetry implements CodexTelemetry {
         const state = stateOf(threads, id);
         state.model = result["model"];
         if (typeof result["reasoningEffort"] === "string") state.effort = result["reasoningEffort"];
-        if ((thread as Record<string, unknown>)["ephemeral"] === true) state.helper = true;
+        if ((thread as Record<string, unknown>)["ephemeral"] === true) state.ephemeral = true;
     }
 
     private startTurn(threads: Map<string, ThreadState>, threadId: string, turnId: string): void {
@@ -295,7 +305,8 @@ class Telemetry implements CodexTelemetry {
         if (state.turns.has(turnId)) return;
         const start = state.pendingStart;
         state.pendingStart = null;
-        const parentTurn = state.parentThreadId !== null && !state.helper
+        const helper = state.ephemeral && !this.isOfEphemeralSession(threads, threadId);
+        const parentTurn = state.parentThreadId !== null && !helper
             ? [...(threads.get(state.parentThreadId)?.turns.values() ?? [])].pop()
             : undefined;
         state.turns.set(turnId, new CodexTurnTrace(this.settings, {
@@ -306,11 +317,19 @@ class Telemetry implements CodexTelemetry {
             summary: start?.summary ?? null,
             prompt: start?.prompt ?? null,
             startedAt: start?.at ?? Date.now(),
-            helper: state.helper,
+            helper,
             parent: parentTurn
                 ? {context: parentTurn.contextForSubagent(threadId), sessionId: parentTurn.session, threadId: parentTurn.threadId}
                 : null,
         }));
+    }
+
+    /** Whether the thread is an ephemeral ACP session, or a sub-agent thread under one. */
+    private isOfEphemeralSession(threads: Map<string, ThreadState>, threadId: string): boolean {
+        for (let id: string | null = threadId; id !== null; id = threads.get(id)?.parentThreadId ?? null) {
+            if (this.ephemeralSessions.has(id)) return true;
+        }
+        return false;
     }
 
     private endAll(threads: Map<string, ThreadState>, status: TurnEndStatus, reason: string): void {
@@ -335,7 +354,7 @@ class Telemetry implements CodexTelemetry {
 function stateOf(threads: Map<string, ThreadState>, threadId: string): ThreadState {
     let state = threads.get(threadId);
     if (!state) {
-        state = {model: null, effort: null, pendingStart: null, turns: new Map(), parentThreadId: null, helper: false};
+        state = {model: null, effort: null, pendingStart: null, turns: new Map(), parentThreadId: null, ephemeral: false};
         threads.set(threadId, state);
     }
     return state;
