@@ -180,6 +180,35 @@ describe('CodexACPAgent - initialize over ACP v2', () => {
         await vi.waitFor(() => expect(standardUpdates).toEqual([{state: "unauthenticated"}]));
         await expect(connection.agent.request(acp.methods.agent.auth.status, {})).resolves.toEqual(standardUpdates[0]);
     });
+
+    const v1Info = {name: "buzz-acp", version: "0.1.0"};
+
+    it.each([
+        ["clientInfo alone", {protocolVersion: 2, clientInfo: v1Info}],
+        ["clientCapabilities alone", {protocolVersion: 2, clientCapabilities: {}}],
+        ["a later version number", {protocolVersion: 3, clientInfo: v1Info}],
+    ])('answers a v1-shaped initialize with %s as ACP v1', async (_shape, params) => {
+        const {clientStream} = connectRouter();
+        const connection = acp.client({name: "test-client"}).connect(clientStream);
+        closeClient = () => connection.close();
+
+        await expect(connection.agent.request(acp.methods.agent.initialize, params))
+            .resolves.toMatchObject({protocolVersion: 1});
+    });
+
+    it('leaves every other v2 initialize to the v2 chain', async () => {
+        const {clientStream} = connectRouter();
+        // The v1 client sends params as written; the v2 client would refuse a frame without `info` itself.
+        const connection = acp.client({name: "test-client"}).connect(clientStream);
+        closeClient = () => connection.close();
+        const initialize = (params: Record<string, unknown>) => connection.agent.request("initialize", params);
+        const info = {name: "test-client", version: "1.0.0"};
+
+        // Without a v1 field name, the missing `info` is still an error.
+        await expect(initialize({protocolVersion: 2})).rejects.toMatchObject({code: -32602});
+        await expect(initialize({protocolVersion: 2, info, clientInfo: info}))
+            .resolves.toMatchObject({protocolVersion: 2});
+    });
 });
 
 describe('ACP v2 client capability normalization', () => {
