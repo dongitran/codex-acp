@@ -31,6 +31,7 @@ import {
     sessionListSubscriptionParamsParser,
     sessionRenameParamsParser,
 } from "./SessionIndex";
+import {logger} from "./Logger";
 
 const emptyExtensionParamsParser = z.preprocess(
     (params) => params ?? {},
@@ -87,11 +88,36 @@ export function createAcpAgentRouter(
     return {
         connect(stream, options) {
             const responses = new AcpResponseDelivery();
-            const connection = createRouter(createAgent, responses).connect(responses.observe(stream), options);
+            const connection = createRouter(createAgent, responses)
+                .connect(acceptV1ShapedInitialize(responses.observe(stream)), options);
             void connection.closed.then(() => responses.dispose());
             return connection;
         },
     };
+}
+
+/**
+ * `buzz-acp` asks for `protocolVersion: 2` but writes the v1 fields `clientCapabilities` and `clientInfo` and no v2
+ * `info`. The SDK router picks v2 from the number alone and rejects that frame, so it is turned into a v1 request
+ * before the router reads it.
+ */
+function acceptV1ShapedInitialize(stream: acpV2.Stream): acpV2.Stream {
+    const readable = stream.readable.pipeThrough(new TransformStream<acpV2.AnyMessage, acpV2.AnyMessage>({
+        transform(message, controller) {
+            controller.enqueue(downgradeV1ShapedInitialize(message));
+        },
+    }));
+    return {...stream, readable};
+}
+
+function downgradeV1ShapedInitialize(message: acpV2.AnyMessage): acpV2.AnyMessage {
+    if (!isRecord(message) || !("method" in message) || message.method !== acp.methods.agent.initialize
+        || !isRecord(message.params)) return message;
+    const {protocolVersion} = message.params;
+    if (typeof protocolVersion !== "number" || protocolVersion < 2 || "info" in message.params
+        || !("clientCapabilities" in message.params || "clientInfo" in message.params)) return message;
+    logger.log("Reading a v1-shaped initialize as ACP v1", {protocolVersion});
+    return {...message, params: {...message.params, protocolVersion: 1}};
 }
 
 function createRouter(
