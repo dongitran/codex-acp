@@ -48,6 +48,10 @@ describeIntegration("integration: the client's HTTP MCP server", () => {
         const token = randomUUID();
         const headers = {Authorization: `Bearer ${token}`, "X-Session-Key": randomUUID()};
         const mcp = await startHttpMcpServer({headers, tools: ["echo"]});
+        // The address of `plain` begins this one, and Codex quotes this one with a lower-case scheme.
+        const pathToken = randomUUID();
+        const apiKey = randomUUID();
+        const url = `${mcp.url}/${pathToken}?apiKey=${apiKey}`;
         const traces = await startTraceCollector();
         let mock: MockResponsesServer | undefined;
         let agent: SpawnedAgentFixture | undefined;
@@ -61,10 +65,11 @@ describeIntegration("integration: the client's HTTP MCP server", () => {
                 OTEL_CAPTURE_TOOL_OUTPUT: "true",
             });
             await connectAndLogin(agent, mock.baseUrl);
-            const {sessionId} = await agent.createSession([{
-                type: "http", name: "tools", url: mcp.url,
-                headers: Object.entries(headers).map(([name, value]) => ({name, value})),
-            }]);
+            const headerList = Object.entries(headers).map(([name, value]) => ({name, value}));
+            const {sessionId} = await agent.createSession([
+                {type: "http", name: "plain", url: mcp.url, headers: headerList},
+                {type: "http", name: "tools", url: url.replace("http:", "HTTP:"), headers: headerList},
+            ]);
             await legacySetSessionModel(agent.connection, {sessionId, modelId: INTEGRATION_MODEL_ID.toString()});
             answerPermissions(agent, "execute", "allow_once");
 
@@ -79,13 +84,13 @@ describeIntegration("integration: the client's HTTP MCP server", () => {
             mcp.server.close();
             mock.enqueue(functionCallResponse("call-2", "echo", {}, "mcp__tools"), textResponse("Done"));
             await expect(sendPrompt(agent, sessionId, "Call echo again")).resolves.toMatchObject({stopReason: "end_turn"});
-            expect(JSON.stringify(modelRequestInput(mock, 3))).toContain(mcp.url);
+            expect(JSON.stringify(modelRequestInput(mock, 3))).toContain(url);
             expectNoUnscriptedModelRequests(mock);
 
             await vi.waitFor(() => expect(traces.text()).toContain("call-2"), {timeout: 10_000});
             const log = readFileSync(path.join(agent.codexHome, "..", "logs", "app-server.log"), "utf8");
             expect(log).toContain("mcp_servers");
-            for (const secret of [mcp.url, token, headers["X-Session-Key"]]) {
+            for (const secret of [mcp.url, pathToken, apiKey, token, headers["X-Session-Key"]]) {
                 expect(log).not.toContain(secret);
                 expect(traces.text()).not.toContain(secret);
             }
